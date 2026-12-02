@@ -19,9 +19,6 @@ export const DEFAULT_CONFIG = {
   cookie: '',
   meter_id: '',
   register_numbers: '',
-  price_hp: 0.32,
-  price_hc: 0.22,
-  price_injection: 0,
   history_start: '',
   // Seconds between two polls. Gladys polls at most once a minute; slower
   // intervals are applied by skipping polls (see createPoller in devices).
@@ -56,9 +53,6 @@ export function normalizeConfig(raw = {}) {
     cookie: String(raw.cookie ?? DEFAULT_CONFIG.cookie).trim(),
     meter_id: String(raw.meter_id ?? DEFAULT_CONFIG.meter_id).trim(),
     register_numbers: String(raw.register_numbers ?? DEFAULT_CONFIG.register_numbers).trim(),
-    price_hp: Number(raw.price_hp ?? DEFAULT_CONFIG.price_hp),
-    price_hc: Number(raw.price_hc ?? DEFAULT_CONFIG.price_hc),
-    price_injection: Number(raw.price_injection ?? DEFAULT_CONFIG.price_injection),
     history_start: String(raw.history_start ?? DEFAULT_CONFIG.history_start).trim(),
     poll_frequency: Number(raw.poll_frequency ?? DEFAULT_CONFIG.poll_frequency),
   };

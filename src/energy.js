@@ -1,13 +1,54 @@
 // -----------------------------------------------------------------------------
-// Energy accumulation: turn the portal's per-day energies (kWh) into the
-// cumulative INDEXES Gladys stores, plus the running cost.
+// Energy shaping, PURE (no SDK, no network, no clock surprises):
 //
-// The SiL portal gives a per-day energy per bucket (hp, hc, prod). Gladys'
-// energy dashboard wants a monotonic index (a counter that only goes up): we
-// keep the running sum here. This module is PURE (no SDK, no network, no clock
-// surprises): it takes a day->energies map and returns dated records, which
-// makes it straightforward to unit-test.
+//   - the 15-minute readings become 30-minute consumption intervals, the form
+//     Gladys prices with the energy contract (HP/HC rules apply per slot);
+//   - the daily feed-in becomes a cumulative index (accumulate).
+//
+// The cost is NOT computed here: the Gladys core derives it from the contract
+// the user attaches to the meter.
 // -----------------------------------------------------------------------------
+
+const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+const round4 = (value) => Math.round(value * 10_000) / 10_000;
+
+/**
+ * Group the 15-minute readings into 30-minute grid IMPORT intervals (HP + HC;
+ * the feed-in is not a consumption), in the shape publishEnergyConsumption
+ * takes. A slot holding a single reading (day still being published) is kept:
+ * the next sync re-publishes it complete and the core upserts it.
+ * @param {Map<string, { hp: number, hc: number, prod: number }>} quarters
+ *   keyed by the UTC ISO start of each reading
+ * @returns {Array<{ starts_at: string, kwh: number }>} sorted by starts_at
+ */
+export function toThirtyMinuteIntervals(quarters) {
+  const slots = new Map();
+  for (const [at, { hp = 0, hc = 0 }] of quarters) {
+    const start = Math.floor(Date.parse(at) / THIRTY_MINUTES_MS) * THIRTY_MINUTES_MS;
+    slots.set(start, (slots.get(start) ?? 0) + hp + hc);
+  }
+  return [...slots]
+    .sort(([a], [b]) => a - b)
+    .map(([start, kwh]) => ({ starts_at: new Date(start).toISOString(), kwh: round4(kwh) }));
+}
+
+/**
+ * Sum the 15-minute readings per UTC day.
+ * @param {Map<string, { hp: number, hc: number, prod: number }>} quarters
+ * @returns {Map<string, { hp: number, hc: number, prod: number }>} keyed by YYYY-MM-DD
+ */
+export function dailyFromQuarters(quarters) {
+  const days = new Map();
+  for (const [at, { hp = 0, hc = 0, prod = 0 }] of quarters) {
+    const day = at.slice(0, 10);
+    const entry = days.get(day) ?? { hp: 0, hc: 0, prod: 0 };
+    entry.hp += hp;
+    entry.hc += hc;
+    entry.prod += prod;
+    days.set(day, entry);
+  }
+  return days;
+}
 
 /** Zeroed cumulative totals, the starting point of a from-scratch backfill. */
 export function zeroTotals() {
@@ -66,11 +107,17 @@ export function firstAvailableDay(dailyMap, fromDay) {
  * @param {Map<string, { hp: number, hc: number, prod: number }>} dailyMap
  * @param {string} fromDay first day to process (YYYY-MM-DD)
  * @param {object} startTotals cumulative totals BEFORE fromDay (see zeroTotals)
- * @param {{ hp: number, hc: number, injection: number }} prices CHF/kWh
+ * @param {{ hp: number, hc: number, injection: number }} [prices] CHF/kWh;
+ *   without it the cost stays 0 (the Gladys contract prices the consumption)
  * @returns {{ records: Array, lastDay: string|null, totals: object }}
  *   records: [{ day, created_at, idxImport, idxOutput, idxHp, idxHc, cost }]
  */
-export function accumulate(dailyMap, fromDay, startTotals, prices) {
+export function accumulate(
+  dailyMap,
+  fromDay,
+  startTotals,
+  prices = { hp: 0, hc: 0, injection: 0 },
+) {
   const totals = { ...startTotals };
   const records = [];
   let lastDay = null;

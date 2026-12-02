@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   accumulate,
   addDays,
+  dailyFromQuarters,
   dayToTimestamp,
   firstAvailableDay,
+  toThirtyMinuteIntervals,
   zeroTotals,
 } from '../src/energy.js';
 
@@ -85,4 +87,27 @@ test('firstAvailableDay finds where the portal history starts', () => {
   assert.equal(firstAvailableDay(daily, '2026-10-02'), '2026-11-08');
   assert.equal(firstAvailableDay(daily, '2026-12-01'), null);
   assert.equal(firstAvailableDay(new Map(), '2026-01-01'), null);
+});
+
+test('toThirtyMinuteIntervals pairs the quarters into slots and ignores the feed-in', () => {
+  const quarters = new Map([
+    ['2026-08-18T00:00:00.000Z', { hp: 0, hc: 0.25, prod: 0 }],
+    ['2026-08-18T00:15:00.000Z', { hp: 0, hc: 0.5, prod: 0 }],
+    ['2026-08-18T09:30:00.000Z', { hp: 0.1, hc: 0, prod: 2 }],
+  ]);
+  assert.deepEqual(toThirtyMinuteIntervals(quarters), [
+    { starts_at: '2026-08-18T00:00:00.000Z', kwh: 0.75 },
+    { starts_at: '2026-08-18T09:30:00.000Z', kwh: 0.1 },
+  ]);
+});
+
+test('dailyFromQuarters sums the readings per UTC day', () => {
+  const quarters = new Map([
+    ['2026-08-18T00:00:00.000Z', { hp: 1, hc: 2, prod: 0 }],
+    ['2026-08-18T23:45:00.000Z', { hp: 1, hc: 0, prod: 3 }],
+    ['2026-08-19T00:00:00.000Z', { hp: 0, hc: 1, prod: 0 }],
+  ]);
+  const days = dailyFromQuarters(quarters);
+  assert.deepEqual(days.get('2026-08-18'), { hp: 2, hc: 2, prod: 3 });
+  assert.deepEqual(days.get('2026-08-19'), { hp: 0, hc: 1, prod: 0 });
 });

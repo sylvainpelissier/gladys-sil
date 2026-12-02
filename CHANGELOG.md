@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The meter now publishes its grid consumption per half-hour on an
+  `energy-sensor / thirty-minutes-consumption` feature, through
+  `publishEnergyConsumption`, from the portal's 15-minute readings. Gladys
+  prices it with the energy contract attached to the meter (HP/HC hours
+  included) and the energy widgets show it. Requires Gladys >= 5.2.0.
+- The newest portal day, often partial, is re-published until complete.
+- The feed-in index is published for complete days only, within the Gladys
+  rate limit (300 states per minute).
+- A long history import goes on in the background after the action answers.
+- "Test the SiL connection" looks for the newest day over the last 30 days.
+
+### Removed
+
+- The integration's own cost (`currency / decimal`), the grid input index and
+  the HP/HC indexes, and the three price settings: the cost now comes from
+  the Gladys energy contract.
+
+### Fixed
+
+- "Import the full history" failing with "Too Many Requests" (Gladys rate
+  limit).
+
 ## [1.0.1] - 2026-12-02
 
 ### Added

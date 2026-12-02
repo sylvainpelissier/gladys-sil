@@ -23,7 +23,14 @@
 // -----------------------------------------------------------------------------
 
 import { createLogger } from '@gladysassistant/integration-sdk';
-import { fetchDaily, SilAuthError, SilCredentialsError, SIL_BASE, USER_AGENT } from './sil.js';
+import {
+  fetchDaily,
+  fetchQuarterHours,
+  SilAuthError,
+  SilCredentialsError,
+  SIL_BASE,
+  USER_AGENT,
+} from './sil.js';
 
 const logger = createLogger({ name: 'auth' });
 
@@ -274,6 +281,7 @@ export function createSession({
   fetchImpl = globalThis.fetch,
   loginImpl = login,
   fetchDailyImpl = fetchDaily,
+  fetchQuarterHoursImpl = fetchQuarterHours,
 } = {}) {
   let cookie = null;
   let cookieFor = null; // credentials the cookie belongs to
@@ -304,31 +312,41 @@ export function createSession({
     }
   }
 
+  /**
+   * Run `request(configWithCookie)` with a valid session: logs in when needed
+   * and once more when the portal answers "session expired".
+   */
+  async function withSession(config, request, { force = false } = {}) {
+    if (!hasCredentials(config)) {
+      return request(config);
+    }
+    const reused = cookie !== null && cookieFor === keyOf(config);
+    const current = reused ? cookie : await freshCookie(config, force);
+    try {
+      return await request({ ...config, cookie: current });
+    } catch (err) {
+      // A just-obtained session that is refused is not retried (no loop).
+      if (!(err instanceof SilAuthError) || !reused) {
+        throw err;
+      }
+      logger.info('SiL session expired, logging in again');
+      const renewed = await freshCookie(config, force);
+      return request({ ...config, cookie: renewed });
+    }
+  }
+
   return {
+    withSession,
     /**
      * fetchDaily() with automatic login.
-     * @param {object} config normalized config
-     * @param {string} startDate YYYY-MM-DD
-     * @param {string} endDate YYYY-MM-DD
      * @param {{ force?: boolean }} [options] force: retry rejected credentials
      */
-    async fetchDaily(config, startDate, endDate, { force = false } = {}) {
-      if (!hasCredentials(config)) {
-        return fetchDailyImpl(config, startDate, endDate);
-      }
-      const reused = cookie !== null && cookieFor === keyOf(config);
-      const current = reused ? cookie : await freshCookie(config, force);
-      try {
-        return await fetchDailyImpl({ ...config, cookie: current }, startDate, endDate);
-      } catch (err) {
-        // A just-obtained session that is refused is not retried (no loop).
-        if (!(err instanceof SilAuthError) || !reused) {
-          throw err;
-        }
-        logger.info('SiL session expired, logging in again');
-        const renewed = await freshCookie(config, force);
-        return fetchDailyImpl({ ...config, cookie: renewed }, startDate, endDate);
-      }
+    fetchDaily(config, startDate, endDate, options) {
+      return withSession(config, (c) => fetchDailyImpl(c, startDate, endDate), options);
+    },
+    /** fetchQuarterHours() with automatic login. */
+    fetchQuarterHours(config, startDate, endDate, options) {
+      return withSession(config, (c) => fetchQuarterHoursImpl(c, startDate, endDate), options);
     },
   };
 }

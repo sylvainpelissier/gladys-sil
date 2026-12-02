@@ -3,14 +3,14 @@
 A [Gladys Assistant](https://gladysassistant.com) external integration for the
 **SiL Lausanne** (Services Industriels de Lausanne) smart electricity meter.
 
-It reads your consumption from the SiL "Ma consommation" portal (Cube.js
-backend, data at D+1), reconstructs cumulative energy indexes and computes the
-cost with your HP/HC tariff, then publishes it into Gladys:
+It reads the 15-minute readings of your meter from the SiL "Ma consommation"
+portal (Cube.js backend, published a day or more late) and publishes them into
+Gladys as a supplier whose readings arrive after the fact:
 
-- `grid-sensor / input-index` — cumulative grid consumption (HP + HC), kWh
+- `energy-sensor / thirty-minutes-consumption` — grid import (HP + HC) per
+  half-hour, via `publishEnergyConsumption`; Gladys prices it with the energy
+  contract attached to the meter
 - `grid-sensor / output-index` — cumulative feed-in / refoulement, kWh
-- `energy-sensor / index` ×2 — cumulative HP and HC indexes, kWh
-- `currency / decimal` — cumulative cost in CHF
 
 Built from the official
 [`integration-template-js`](https://github.com/GladysAssistant/integration-template-js).
@@ -32,8 +32,9 @@ npm run format:check
   parses the daily per-tariff energies.
 - `src/auth.js` — email/password login through the F5 APM + IAM flow, and the
   in-memory session that logs in again when the portal session expires.
-- `src/energy.js` — pure accumulation: per-day kWh → monotonic indexes + cost,
-  stopping at the first missing day so no energy is skipped.
+- `src/energy.js` — pure shaping: 15-minute readings → 30-minute consumption
+  intervals, and the daily feed-in → a monotonic index (stopping at the first
+  missing day so no energy is skipped).
 - `src/state.js` — persists the running totals and last processed day in
   `/data` (the only writable volume).
 - `src/devices/meter.js` — the Gladys device, the daily sync and the

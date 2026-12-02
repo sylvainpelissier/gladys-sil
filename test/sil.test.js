@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildLoadUrl, parseDailyRows } from '../src/sil.js';
+import { buildLoadUrl, parseDailyRows, parseQuarterRows } from '../src/sil.js';
 
 test('buildLoadUrl encodes the Cube.js query with range, granularity and registers', () => {
   const url = buildLoadUrl(['1529542', '1529543'], '2026-11-07', '2026-11-14');
@@ -74,4 +74,34 @@ test('parseDailyRows maps single-tariff (hs) into the HP bucket', () => {
     },
   ];
   assert.deepEqual(parseDailyRows(rows).get('2026-11-07'), { hp: 10, hc: 0, prod: 0 });
+});
+
+test('buildLoadUrl asks the 15-minute readings in UTC', () => {
+  const url = buildLoadUrl(['1'], '2026-08-18', '2026-08-18', 'minute');
+  const query = JSON.parse(new URL(url).searchParams.get('query'));
+  assert.equal(query.timeDimensions[0].granularity, 'minute');
+  assert.equal(query.timezone, 'UTC');
+});
+
+test('parseQuarterRows keys the readings by UTC instant and bucket', () => {
+  const rows = [
+    {
+      'MeterReading.typehour': 'hc',
+      'MeterReading.mrReadingtimestamp.minute': '2026-08-18T00:15:00.000',
+      'MeterReading.mrReadingvalue': '0.25',
+    },
+    {
+      'MeterReading.typehour': 'pr',
+      'MeterReading.mrReadingtimestamp.minute': '2026-08-18T00:15:00.000',
+      'MeterReading.mrReadingvalue': '0.1',
+    },
+    {
+      'MeterReading.typehour': 'hp',
+      'MeterReading.mrReadingtimestamp.minute': 'garbage',
+      'MeterReading.mrReadingvalue': '1',
+    },
+  ];
+  const map = parseQuarterRows(rows);
+  assert.equal(map.size, 1);
+  assert.deepEqual(map.get('2026-08-18T00:15:00.000Z'), { hp: 0, hc: 0.25, prod: 0.1 });
 });

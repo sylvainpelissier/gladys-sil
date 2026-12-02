@@ -1,17 +1,19 @@
 // -----------------------------------------------------------------------------
 // Device type: SiL LAUSANNE ELECTRICITY METER
 //
-// One device, read-only, fed from the SiL portal (see src/sil.js). It exposes:
-//   - grid-sensor / input-index   cumulative grid consumption (HP + HC), kWh
-//   - grid-sensor / output-index  cumulative feed-in / refoulement, kWh
-//   - energy-sensor / index  x2   cumulative HP and HC indexes, kWh (detail)
-//   - currency / decimal          cumulative cost in CHF ("argent depense")
+// One device, read-only, fed from the SiL portal (see src/sil.js). The portal
+// serves the meter's 15-minute readings a day (or more) late, so the meter is
+// a supplier "whose readings arrive after the fact" for Gladys:
 //
-// The native Gladys energy dashboard should take the grid INPUT-INDEX as the
-// single consumption source and the OUTPUT-INDEX as production; the HP/HC
-// indexes are there for per-tariff charts and to make the computed cost
-// auditable. Do NOT also add HP + HC as consumption sources, or the total is
-// counted twice.
+//   - energy-sensor / thirty-minutes-consumption   grid import (HP + HC), kWh
+//     per 30-minute slot, published with publishEnergyConsumption (dated,
+//     upserted). NO index: an index published late collapses a day into one
+//     half-hour. The core derives the cost from the energy contract the user
+//     attaches to this meter (Energy Monitoring), HP/HC slots included.
+//   - grid-sensor / output-index                    cumulative feed-in
+//     (refoulement), kWh, one state per day: history only, not priced.
+//
+// The integration computes no cost itself.
 // -----------------------------------------------------------------------------
 
 import {
@@ -23,7 +25,14 @@ import {
 } from '@gladysassistant/integration-sdk';
 import { SilAuthError, SilCredentialsError } from '../sil.js';
 import { hasCredentials, silSession } from '../auth.js';
-import { accumulate, addDays, firstAvailableDay, zeroTotals } from '../energy.js';
+import {
+  accumulate,
+  addDays,
+  dailyFromQuarters,
+  firstAvailableDay,
+  toThirtyMinuteIntervals,
+  zeroTotals,
+} from '../energy.js';
 import { loadState, saveState, emptyState } from '../state.js';
 
 const DEVICE_TYPE = 'meter';
@@ -33,64 +42,41 @@ const logger = createLogger({ name: DEVICE_TYPE });
 // portal keeps a limited history, 13 months covers a full year of billing.
 const DEFAULT_BACKFILL_DAYS = 400;
 
-// 5 feature states per day; 100 states/request -> 20 days per publishStates.
+// publishEnergyConsumption takes at most 2,000 intervals per call.
+const MAX_INTERVALS_PER_REQUEST = 2000;
+// publishStates: 100 states per request, 300 states per minute per integration.
 const MAX_STATES_PER_REQUEST = 100;
+const MAX_STATES_PER_MINUTE = 300;
 
+// The import action answers within Gladys' action timeout (manifest: 120 s);
+// a longer first import goes on in the background.
+const IMPORT_WAIT_MS = 100_000;
+
+// Feature keys are part of the external ids: never rename one (history).
 export const FEATURE = {
-  INPUT_INDEX: 'input-index',
+  CONSUMPTION: 'consumption',
   OUTPUT_INDEX: 'output-index',
-  INDEX_HP: 'index-hp',
-  INDEX_HC: 'index-hc',
-  COST: 'cost',
 };
 
-/** Today / yesterday in UTC as YYYY-MM-DD (portal data is consolidated at D+1). */
+/** Today in UTC as YYYY-MM-DD (portal data is consolidated at D+1 or later). */
 export function todayUtc() {
   return new Date().toISOString().slice(0, 10);
 }
 
-/** Prices object the accumulator expects, from the normalized config. */
-function pricesFromConfig(config) {
-  return { hp: config.price_hp, hc: config.price_hc, injection: config.price_injection };
-}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Turn accumulated records into publishStates batches (<= 100 states each).
+ * Turn feed-in records into publishStates batches (<= 100 states each).
  * @param {object} ids gladys.externalIds(...) result
  * @param {Array} records accumulate() output
  * @returns {Array<Array>} batches of state objects
  */
 export function recordsToBatches(ids, records) {
-  const states = [];
-  for (const record of records) {
-    states.push(
-      {
-        device_feature_external_id: ids.feature(FEATURE.INPUT_INDEX),
-        state: record.idxImport,
-        created_at: record.created_at,
-      },
-      {
-        device_feature_external_id: ids.feature(FEATURE.OUTPUT_INDEX),
-        state: record.idxOutput,
-        created_at: record.created_at,
-      },
-      {
-        device_feature_external_id: ids.feature(FEATURE.INDEX_HP),
-        state: record.idxHp,
-        created_at: record.created_at,
-      },
-      {
-        device_feature_external_id: ids.feature(FEATURE.INDEX_HC),
-        state: record.idxHc,
-        created_at: record.created_at,
-      },
-      {
-        device_feature_external_id: ids.feature(FEATURE.COST),
-        state: record.cost,
-        created_at: record.created_at,
-      },
-    );
-  }
+  const states = records.map((record) => ({
+    device_feature_external_id: ids.feature(FEATURE.OUTPUT_INDEX),
+    state: record.idxOutput,
+    created_at: record.created_at,
+  }));
   const batches = [];
   for (let start = 0; start < states.length; start += MAX_STATES_PER_REQUEST) {
     batches.push(states.slice(start, start + MAX_STATES_PER_REQUEST));
@@ -98,71 +84,115 @@ export function recordsToBatches(ids, records) {
   return batches;
 }
 
+/** Publish state batches without exceeding the host API rate limit. */
+async function publishThrottled(gladys, batches, { pause = sleep } = {}) {
+  let inWindow = 0;
+  for (const batch of batches) {
+    if (inWindow + batch.length > MAX_STATES_PER_MINUTE) {
+      logger.info('Waiting a minute (Gladys accepts 300 states per minute)');
+      await pause(61_000);
+      inWindow = 0;
+    }
+    await gladys.publishStates(batch);
+    inWindow += batch.length;
+  }
+}
+
 /**
  * Core sync routine, shared by polling and the manual backfill.
  *
+ * - The 30-minute consumption of every fetched slot is (re)published: the core
+ *   upserts by instant, so the newest, partially published day is completed by
+ *   the next sync, and an unchanged slot writes nothing.
+ * - The feed-in index only accumulates COMPLETE days (every day before the
+ *   newest one the portal returned), stopping at the first missing day.
+ * - The next sync fetches from the day after the last complete day.
+ *
  * @param {object} gladys SDK instance
  * @param {object} config normalized config
- * @param {{ fullBackfill?: boolean }} [options]
- * @returns {Promise<{ daysImported: number, firstDay?: string, lastDay: string|null,
- *   totals: object, portalDays: number }>} portalDays: days the portal returned
+ * @param {{ fullBackfill?: boolean, pause?: Function }} [options]
+ * @returns {Promise<{ portalDays: number, intervals: number, firstDay: string|null,
+ *   newestDay: string|null, lastCompleteDay: string|null }>}
  */
-export async function syncMeter(gladys, config, { fullBackfill = false } = {}) {
+export async function syncMeter(gladys, config, { fullBackfill = false, pause } = {}) {
   const ids = gladys.externalIds(DEVICE_TYPE, config.meter_id);
 
-  // Where do we resume from, and with which running totals?
   const state = fullBackfill ? emptyState() : await loadState();
   const fromScratch = fullBackfill || !state.lastDay;
-  const defaultStart = addDays(todayUtc(), -DEFAULT_BACKFILL_DAYS);
   const requestFrom = fromScratch
-    ? config.history_start || defaultStart
+    ? config.history_start || addDays(todayUtc(), -DEFAULT_BACKFILL_DAYS)
     : addDays(state.lastDay, 1);
-  const endDay = addDays(todayUtc(), -1); // yesterday: today is not available yet
-  const unchanged = { daysImported: 0, lastDay: state.lastDay, totals: state.totals };
+  const endDay = addDays(todayUtc(), -1); // today is never available yet
+  const nothing = {
+    portalDays: 0,
+    intervals: 0,
+    firstDay: null,
+    newestDay: null,
+    lastCompleteDay: state.lastDay,
+  };
 
   if (requestFrom > endDay) {
-    logger.debug(`Already up to date (last day ${state.lastDay})`);
-    return { ...unchanged, portalDays: 0 };
+    return nothing;
   }
 
-  const dailyMap = await silSession.fetchDaily(config, requestFrom, endDay);
-  // From scratch, start at the portal's first day: the days before it are
-  // simply not in its history. When resuming, the next day must be there (the
-  // gap rule of accumulate), or a not-yet-available day would be skipped.
-  const fromDay = fromScratch ? firstAvailableDay(dailyMap, requestFrom) : requestFrom;
-  if (fromDay === null) {
+  const quarters = await silSession.fetchQuarterHours(config, requestFrom, endDay);
+  if (quarters.size === 0) {
     logger.info(`The portal returned no data between ${requestFrom} and ${endDay}`);
-    return { ...unchanged, portalDays: 0 };
+    return nothing;
   }
-  const startTotals = fromScratch ? zeroTotals() : state.totals;
-  const { records, lastDay, totals } = accumulate(
-    dailyMap,
-    fromDay,
-    startTotals,
-    pricesFromConfig(config),
+
+  // 1. Consumption, per 30-minute slot (HP + HC), priced by the Gladys contract.
+  const intervals = toThirtyMinuteIntervals(quarters);
+  for (let start = 0; start < intervals.length; start += MAX_INTERVALS_PER_REQUEST) {
+    await gladys.publishEnergyConsumption(
+      ids.feature(FEATURE.CONSUMPTION),
+      intervals.slice(start, start + MAX_INTERVALS_PER_REQUEST),
+    );
+  }
+
+  // 2. Feed-in index, complete days only.
+  const daily = dailyFromQuarters(quarters);
+  const days = [...daily.keys()].sort();
+  const firstDay = days[0];
+  const newestDay = days[days.length - 1];
+  const complete = new Map(days.filter((day) => day < newestDay).map((d) => [d, daily.get(d)]));
+  const fromDay = fromScratch ? firstAvailableDay(complete, requestFrom) : requestFrom;
+  let lastCompleteDay = state.lastDay;
+  if (fromDay !== null) {
+    const startTotals = fromScratch ? zeroTotals() : state.totals;
+    const { records, lastDay, totals } = accumulate(complete, fromDay, startTotals);
+    if (records.length > 0) {
+      await publishThrottled(gladys, recordsToBatches(ids, records), { pause });
+      await saveState({ lastDay, totals }, undefined);
+      lastCompleteDay = lastDay;
+    }
+  }
+
+  logger.info(
+    `Published ${intervals.length} half-hour(s) of consumption, ${firstDay} to ${newestDay}` +
+      ` (complete up to ${lastCompleteDay ?? 'n/a'})`,
   );
-
-  if (records.length === 0) {
-    logger.debug(`No new day available between ${requestFrom} and ${endDay}`);
-    return { ...unchanged, portalDays: dailyMap.size };
-  }
-  if (fromScratch && fromDay > requestFrom) {
-    logger.info(`Portal history starts on ${fromDay} (requested ${requestFrom})`);
-  }
-
-  for (const batch of recordsToBatches(ids, records)) {
-    await gladys.publishStates(batch);
-  }
-  await saveState({ lastDay, totals }, undefined);
-
-  logger.info(`Imported ${records.length} day(s), ${fromDay} to ${lastDay}`);
   return {
-    daysImported: records.length,
-    firstDay: fromDay,
-    lastDay,
-    totals,
-    portalDays: dailyMap.size,
+    portalDays: days.length,
+    intervals: intervals.length,
+    firstDay,
+    newestDay,
+    lastCompleteDay,
   };
+}
+
+// One sync at a time: a poll arriving during an import waits for it.
+let running = null;
+async function exclusive(task) {
+  while (running) {
+    await running.catch(() => {});
+  }
+  running = task();
+  try {
+    return await running;
+  } finally {
+    running = null;
+  }
 }
 
 /** User-facing hint for a login / session error, depending on the auth mode. */
@@ -185,18 +215,34 @@ export function authErrorMessage(err, config) {
   };
 }
 
-const kwhFeature = (ids, key, name, category, type) => ({
-  name,
-  external_id: ids.feature(key),
-  category,
-  type,
-  unit: DEVICE_FEATURE_UNITS.KILOWATT_HOUR,
-  min: 0,
-  max: 100_000_000, // a lifetime meter index never approaches this
-  read_only: true,
-  has_feedback: false,
-  keep_history: true,
-});
+/** Message for a failed sync (shared by the actions). */
+function failureMessage(err, config) {
+  if (err instanceof SilAuthError) {
+    return authErrorMessage(err, config);
+  }
+  if (err?.status === 404) {
+    // publishEnergyConsumption on a feature the user has not created yet.
+    return {
+      en: 'The meter device (or its new consumption feature) is not created in Gladys yet: add or update it from the Discovery tab, then import again.',
+      fr: "L'appareil compteur (ou sa nouvelle feature de consommation) n'est pas encore cree dans Gladys : ajoutez-le ou mettez-le a jour depuis l'onglet Decouverte, puis relancez l'import.",
+    };
+  }
+  return { en: `Import failed: ${err.message}`, fr: `Echec de l'import : ${err.message}` };
+}
+
+/** Message for a finished import. */
+function importMessage(result) {
+  if (result.portalDays === 0) {
+    return {
+      en: 'The portal returned no data for this period. Check the register numbers and, with several contracts, the contract reference.',
+      fr: "Le portail n'a renvoye aucune donnee pour cette periode. Verifiez les numeros de registres et, avec plusieurs contrats, la reference du contrat.",
+    };
+  }
+  return {
+    en: `History imported: ${result.portalDays} day(s), ${result.firstDay} to ${result.newestDay} (${result.intervals} half-hours of consumption).`,
+    fr: `Historique importe : ${result.portalDays} jour(s), du ${result.firstDay} au ${result.newestDay} (${result.intervals} demi-heures de consommation).`,
+  };
+}
 
 export const meter = {
   key: DEVICE_TYPE,
@@ -213,41 +259,26 @@ export const meter = {
       should_poll: true,
       poll_frequency: DEVICE_POLL_FREQUENCIES.EVERY_MINUTES,
       features: [
-        kwhFeature(
-          ids,
-          FEATURE.INPUT_INDEX,
-          'Consommation reseau (index)',
-          DEVICE_FEATURE_CATEGORIES.GRID_SENSOR,
-          DEVICE_FEATURE_TYPES.GRID_SENSOR.INPUT_INDEX,
-        ),
-        kwhFeature(
-          ids,
-          FEATURE.OUTPUT_INDEX,
-          'Injection reseau (index)',
-          DEVICE_FEATURE_CATEGORIES.GRID_SENSOR,
-          DEVICE_FEATURE_TYPES.GRID_SENSOR.OUTPUT_INDEX,
-        ),
-        kwhFeature(
-          ids,
-          FEATURE.INDEX_HP,
-          'Index heures pleines (HP)',
-          DEVICE_FEATURE_CATEGORIES.ENERGY_SENSOR,
-          DEVICE_FEATURE_TYPES.ENERGY_SENSOR.INDEX,
-        ),
-        kwhFeature(
-          ids,
-          FEATURE.INDEX_HC,
-          'Index heures creuses (HC)',
-          DEVICE_FEATURE_CATEGORIES.ENERGY_SENSOR,
-          DEVICE_FEATURE_TYPES.ENERGY_SENSOR.INDEX,
-        ),
         {
-          name: 'Cout cumule',
-          external_id: ids.feature(FEATURE.COST),
-          category: DEVICE_FEATURE_CATEGORIES.CURRENCY,
-          type: DEVICE_FEATURE_TYPES.CURRENCY.DECIMAL,
+          name: 'Consommation reseau (30 min)',
+          external_id: ids.feature(FEATURE.CONSUMPTION),
+          category: DEVICE_FEATURE_CATEGORIES.ENERGY_SENSOR,
+          type: DEVICE_FEATURE_TYPES.ENERGY_SENSOR.THIRTY_MINUTES_CONSUMPTION,
+          unit: DEVICE_FEATURE_UNITS.KILOWATT_HOUR,
           min: 0,
-          max: 100_000_000,
+          max: 1_000, // kWh in half an hour: far above any home
+          read_only: true,
+          has_feedback: false,
+          keep_history: true,
+        },
+        {
+          name: 'Injection reseau (index)',
+          external_id: ids.feature(FEATURE.OUTPUT_INDEX),
+          category: DEVICE_FEATURE_CATEGORIES.GRID_SENSOR,
+          type: DEVICE_FEATURE_TYPES.GRID_SENSOR.OUTPUT_INDEX,
+          unit: DEVICE_FEATURE_UNITS.KILOWATT_HOUR,
+          min: 0,
+          max: 100_000_000, // a lifetime meter index never approaches this
           read_only: true,
           has_feedback: false,
           keep_history: true,
@@ -257,14 +288,15 @@ export const meter = {
   },
 
   async onPoll(gladys, config) {
-    await syncMeter(gladys, config);
+    await exclusive(() => syncMeter(gladys, config));
   },
 
   // Manifest action handlers (buttons in the Configuration screen).
   actions: {
     async test_connection(gladys, { config }) {
+      // The portal publishes with a delay of days or weeks: look a month back.
       const endDay = addDays(todayUtc(), -1);
-      const fromDay = addDays(endDay, -2);
+      const fromDay = addDays(endDay, -30);
       try {
         // force: the user asked explicitly, retry even rejected credentials.
         const dailyMap = await silSession.fetchDaily(config, fromDay, endDay, { force: true });
@@ -272,14 +304,14 @@ export const meter = {
         const last = days[days.length - 1];
         if (!last) {
           return {
-            en: 'Connection OK, but no daily data in the last 3 days yet.',
-            fr: 'Connexion OK, mais aucune donnee journaliere sur les 3 derniers jours pour le moment.',
+            en: 'Connection OK, but no data in the last 30 days. Check the register numbers and the contract reference.',
+            fr: 'Connexion OK, mais aucune donnee sur les 30 derniers jours. Verifiez les numeros de registres et la reference du contrat.',
           };
         }
         const d = dailyMap.get(last);
         return {
-          en: `Connection OK. ${last}: ${d.hp.toFixed(2)} kWh HP, ${d.hc.toFixed(2)} kWh HC, ${d.prod.toFixed(2)} kWh fed in.`,
-          fr: `Connexion OK. ${last} : ${d.hp.toFixed(2)} kWh HP, ${d.hc.toFixed(2)} kWh HC, ${d.prod.toFixed(2)} kWh injectes.`,
+          en: `Connection OK. Newest day ${last}: ${d.hp.toFixed(2)} kWh HP, ${d.hc.toFixed(2)} kWh HC, ${d.prod.toFixed(2)} kWh fed in.`,
+          fr: `Connexion OK. Dernier jour ${last} : ${d.hp.toFixed(2)} kWh HP, ${d.hc.toFixed(2)} kWh HC, ${d.prod.toFixed(2)} kWh injectes.`,
         };
       } catch (err) {
         if (err instanceof SilAuthError) {
@@ -293,25 +325,34 @@ export const meter = {
     },
 
     async import_history(gladys, { config }) {
+      const job = exclusive(() => syncMeter(gladys, config, { fullBackfill: true }));
+      // Report a late failure through the connection status (the action has
+      // already answered by then).
+      job.catch((err) => {
+        logger.error(`History import failed: ${err.message}`);
+        const message = failureMessage(err, config);
+        gladys.setConnectionStatus(false, message).catch(() => {});
+      });
+      const timeout = Symbol('timeout');
+      let timer;
       try {
-        const { daysImported, firstDay, lastDay, portalDays } = await syncMeter(gladys, config, {
-          fullBackfill: true,
-        });
-        if (portalDays === 0) {
+        const result = await Promise.race([
+          job,
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve(timeout), IMPORT_WAIT_MS);
+          }),
+        ]);
+        if (result === timeout) {
           return {
-            en: 'The portal returned no data for this period. Check the meter id, the register numbers and, with several contracts, the contract reference.',
-            fr: "Le portail n'a renvoye aucune donnee pour cette periode. Verifiez l'identifiant du compteur, les numeros de registres et, avec plusieurs contrats, la reference du contrat.",
+            en: 'The import is still running in the background; it ends within a few minutes (see the integration logs).',
+            fr: "L'import continue en arriere-plan ; il se termine d'ici quelques minutes (voir les logs de l'integration).",
           };
         }
-        return {
-          en: `History imported: ${daysImported} day(s), ${firstDay ?? 'n/a'} to ${lastDay ?? 'n/a'}.`,
-          fr: `Historique importe : ${daysImported} jour(s), du ${firstDay ?? 'n/a'} au ${lastDay ?? 'n/a'}.`,
-        };
+        return importMessage(result);
       } catch (err) {
-        if (err instanceof SilAuthError) {
-          return authErrorMessage(err, config);
-        }
-        return { en: `Import failed: ${err.message}`, fr: `Echec de l'import : ${err.message}` };
+        return failureMessage(err, config);
+      } finally {
+        clearTimeout(timer);
       }
     },
   },

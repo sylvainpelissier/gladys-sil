@@ -8,7 +8,7 @@
   },
   "version": "1.0.1",
   "docker_image": "ghcr.io/sylvainpelissier/gladys-sil:1.0.1",
-  "gladys_version": ">=5.1.0",
+  "gladys_version": ">=5.2.0",
   "cover_image": "https://raw.githubusercontent.com/GladysAssistant/integration-template-js/master/cover.png",
   "categories": ["energy"],
   "transports": ["cloud"],
@@ -18,8 +18,8 @@
       "type": "section",
       "label": { "en": "SiL Lausanne account", "fr": "Compte SiL Lausanne" },
       "description": {
-        "en": "This integration reads your consumption from the SiL \"Ma consommation\" portal (data available at D+1). Enter the email and password of your lausanne.ch account: the integration logs in by itself and again when the session expires. Then fill in your tariff to compute the cost.",
-        "fr": "Cette intégration lit votre consommation depuis le portail SiL « Ma consommation » (données disponibles à J+1). Renseignez l'email et le mot de passe de votre compte lausanne.ch : l'intégration se connecte seule, et à nouveau quand la session expire. Renseignez ensuite votre tarif pour calculer le coût."
+        "en": "This integration reads the 15-minute readings of your SiL smart meter from the \"Ma consommation\" portal (published with a delay of one day or more). Enter the email and password of your lausanne.ch account: the integration logs in by itself, and again when the session expires. The cost is computed by Gladys from the energy contract you attach to this meter (Energy Monitoring).",
+        "fr": "Cette intégration lit les relevés au quart d'heure de votre compteur intelligent SiL depuis le portail « Ma consommation » (publiés avec un décalage d'un jour ou plus). Renseignez l'email et le mot de passe de votre compte lausanne.ch : l'intégration se connecte seule, et à nouveau quand la session expire. Le coût est calculé par Gladys à partir du contrat d'énergie que vous rattachez à ce compteur (Suivi de l'énergie)."
       },
       "links": [
         {
@@ -58,8 +58,8 @@
       "type": "string",
       "label": { "en": "Contract reference (optional)", "fr": "Référence du contrat (optionnel)" },
       "description": {
-        "en": "If your account holds several SiL contracts, the reference of the one with this meter (shown in the contract selector at the top of the portal). Leave empty to use your default contract.",
-        "fr": "Si votre compte regroupe plusieurs contrats SiL, la référence de celui qui porte ce compteur (visible dans le sélecteur de contrat en haut du portail). Laissez vide pour utiliser votre contrat par défaut."
+        "en": "If your account holds several SiL contracts (e.g. after a move), the reference of the current one, shown in the contract selector at the top of the portal. The portal only returns the readings of the activated contract. Leave empty to use your default contract.",
+        "fr": "Si votre compte regroupe plusieurs contrats SiL (par ex. après un déménagement), la référence du contrat actuel, visible dans le sélecteur de contrat en haut du portail. Le portail ne renvoie que les relevés du contrat activé. Laissez vide pour utiliser votre contrat par défaut."
       },
       "placeholder": { "en": "e.g. 123456", "fr": "ex. 123456" },
       "required": false,
@@ -103,51 +103,6 @@
         "fr": "1234501,1234502,1234503,1234504"
       },
       "required": true
-    },
-    {
-      "key": "price_hp",
-      "type": "number",
-      "label": { "en": "Peak-hours price (CHF/kWh)", "fr": "Prix heures pleines (CHF/kWh)" },
-      "description": {
-        "en": "All-in price of one kWh during peak hours (from your SiL bill: energy + grid + taxes).",
-        "fr": "Prix tout compris d'un kWh en heures pleines (depuis votre facture SiL : énergie + acheminement + taxes)."
-      },
-      "placeholder": { "en": "e.g. 0.32", "fr": "ex. 0.32" },
-      "required": true,
-      "default": 0.32,
-      "min": 0,
-      "max": 5
-    },
-    {
-      "key": "price_hc",
-      "type": "number",
-      "label": { "en": "Off-peak price (CHF/kWh)", "fr": "Prix heures creuses (CHF/kWh)" },
-      "description": {
-        "en": "All-in price of one kWh during off-peak hours.",
-        "fr": "Prix tout compris d'un kWh en heures creuses."
-      },
-      "placeholder": { "en": "e.g. 0.22", "fr": "ex. 0.22" },
-      "required": true,
-      "default": 0.22,
-      "min": 0,
-      "max": 5
-    },
-    {
-      "key": "price_injection",
-      "type": "number",
-      "label": {
-        "en": "Feed-in buy-back price (CHF/kWh)",
-        "fr": "Prix de rachat injection (CHF/kWh)"
-      },
-      "description": {
-        "en": "Price SiL pays for each kWh you feed back into the grid (refoulement). It is subtracted from the cost.",
-        "fr": "Prix payé par les SiL pour chaque kWh réinjecté dans le réseau (refoulement). Il est déduit du coût."
-      },
-      "placeholder": { "en": "e.g. 0.12", "fr": "ex. 0.12" },
-      "required": false,
-      "default": 0,
-      "min": 0,
-      "max": 5
     },
     {
       "key": "history_start",

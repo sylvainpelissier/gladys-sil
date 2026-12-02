@@ -34,8 +34,9 @@ const ALL_TYPEHOURS = ['hs', 'hspro', 'hp', 'hc', 'hppro', 'hcpro', 'pr', 'prca'
 // Map a `typehour` code to the logical bucket the rest of the code uses.
 //   hp  = import, peak hours           hc  = import, off-peak hours
 //   hs  = import, single tariff        pr/prca/re = export (refoulement / injection)
-// A single-tariff meter (hs/hspro) is billed at the peak price: set price_hc =
-// price_hp in that case. `*pro` variants are the production-contract peaks.
+// HP and HC are both grid import: the consumption feature sums them, and the
+// Gladys contract prices each 30-minute slot. `*pro` variants are the
+// production-contract peaks.
 const TYPEHOUR_BUCKET = {
   hp: 'hp',
   hppro: 'hp',
@@ -73,21 +74,27 @@ export class SilCredentialsError extends SilAuthError {
 
 /**
  * Build the Cube.js `load` URL for a day range (inclusive, YYYY-MM-DD).
+ *
+ * The timestamps are asked in UTC (Cube.js' default, made explicit): the
+ * meter's 15-minute readings then map to exact instants, with no daylight-
+ * saving ambiguity, and the day buckets are UTC days.
  * @param {string[]} registers logical register numbers
  * @param {string} startDate YYYY-MM-DD
  * @param {string} endDate YYYY-MM-DD
+ * @param {'day'|'minute'} [granularity] `minute` returns the 15-minute readings
  */
-export function buildLoadUrl(registers, startDate, endDate) {
+export function buildLoadUrl(registers, startDate, endDate, granularity = 'day') {
   const query = {
     measures: ['MeterReading.mrReadingvalue'],
     segments: ['MeterReading.standardGroup'],
     timeDimensions: [
       {
         dimension: 'MeterReading.mrReadingtimestamp',
-        granularity: 'day',
+        granularity,
         dateRange: [startDate, endDate],
       },
     ],
+    timezone: 'UTC',
     order: [],
     limit: 50000,
     dimensions: ['MeterReading.typehour'],
@@ -138,14 +145,38 @@ export function parseDailyRows(rows) {
 }
 
 /**
- * Fetch the daily energies for a date range.
- * @param {object} config normalized config (needs cookie + register_numbers)
- * @param {string} startDate YYYY-MM-DD (inclusive)
- * @param {string} endDate YYYY-MM-DD (inclusive)
- * @returns {Promise<Map<string, { hp: number, hc: number, prod: number }>>}
+ * Reduce the raw 15-minute Cube.js rows into a per-instant map of bucket
+ * energies (kWh), keyed by the UTC ISO start of each reading.
+ * @param {Array<Record<string, string>>} rows
+ * @returns {Map<string, { hp: number, hc: number, prod: number }>}
+ */
+export function parseQuarterRows(rows) {
+  const byInstant = new Map();
+  for (const row of rows) {
+    const bucket = TYPEHOUR_BUCKET[row['MeterReading.typehour']];
+    if (!bucket) {
+      continue;
+    }
+    // "2026-11-14T00:15:00.000" (UTC, see buildLoadUrl) -> a real instant.
+    const raw = String(row['MeterReading.mrReadingtimestamp.minute'] ?? '');
+    const when = Date.parse(raw.endsWith('Z') ? raw : `${raw}Z`);
+    const value = Number(row['MeterReading.mrReadingvalue']);
+    if (!Number.isFinite(when) || !Number.isFinite(value)) {
+      continue;
+    }
+    const at = new Date(when).toISOString();
+    const entry = byInstant.get(at) ?? { hp: 0, hc: 0, prod: 0 };
+    entry[bucket] += value;
+    byInstant.set(at, entry);
+  }
+  return byInstant;
+}
+
+/**
+ * Run one Cube.js query and return its raw rows.
  * @throws {SilAuthError} when the session cookie is missing or expired
  */
-export async function fetchDaily(config, startDate, endDate) {
+async function loadRows(config, startDate, endDate, granularity) {
   if (!config.cookie) {
     throw new SilAuthError('No email/password or session cookie configured');
   }
@@ -154,9 +185,11 @@ export async function fetchDaily(config, startDate, endDate) {
     throw new Error('No logical register number configured');
   }
 
-  const url = buildLoadUrl(registers, startDate, endDate);
+  const url = buildLoadUrl(registers, startDate, endDate, granularity);
   // Never log the URL with the cookie; log only the range.
-  logger.debug(`SiL request ${startDate}..${endDate} (${registers.length} registers)`);
+  logger.debug(
+    `SiL request ${startDate}..${endDate} by ${granularity} (${registers.length} registers)`,
+  );
 
   let response;
   try {
@@ -171,7 +204,7 @@ export async function fetchDaily(config, startDate, endDate) {
       // The portal redirects an expired session to a login page: do not follow
       // it, treat the redirect itself as the "expired" signal.
       redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(60_000),
     });
   } catch (err) {
     throw new Error(`SiL request failed: ${err.message}`, { cause: err });
@@ -201,5 +234,48 @@ export async function fetchDaily(config, startDate, endDate) {
   if (!Array.isArray(rows)) {
     throw new Error('Unexpected SiL response shape (no results[0].data)');
   }
-  return parseDailyRows(rows);
+  return rows;
+}
+
+/**
+ * Fetch the daily energies for a date range (UTC days).
+ * @param {object} config normalized config (needs cookie + register_numbers)
+ * @param {string} startDate YYYY-MM-DD (inclusive)
+ * @param {string} endDate YYYY-MM-DD (inclusive)
+ * @returns {Promise<Map<string, { hp: number, hc: number, prod: number }>>}
+ * @throws {SilAuthError} when the session cookie is missing or expired
+ */
+export async function fetchDaily(config, startDate, endDate) {
+  return parseDailyRows(await loadRows(config, startDate, endDate, 'day'));
+}
+
+// 30 days x 96 readings x 3 tariff codes stays far below the 50,000 row limit.
+const QUARTER_CHUNK_DAYS = 30;
+
+/**
+ * Fetch the 15-minute readings for a date range, in chunks of 30 days.
+ * @param {object} config normalized config (needs cookie + register_numbers)
+ * @param {string} startDate YYYY-MM-DD (inclusive, UTC day)
+ * @param {string} endDate YYYY-MM-DD (inclusive, UTC day)
+ * @returns {Promise<Map<string, { hp: number, hc: number, prod: number }>>}
+ *   keyed by the UTC ISO start of each reading
+ * @throws {SilAuthError} when the session cookie is missing or expired
+ */
+export async function fetchQuarterHours(config, startDate, endDate) {
+  const all = new Map();
+  for (let from = startDate; from <= endDate; from = shiftDay(from, QUARTER_CHUNK_DAYS)) {
+    const last = shiftDay(from, QUARTER_CHUNK_DAYS - 1);
+    const to = last < endDate ? last : endDate;
+    for (const [at, entry] of parseQuarterRows(await loadRows(config, from, to, 'minute'))) {
+      all.set(at, entry);
+    }
+  }
+  return all;
+}
+
+/** YYYY-MM-DD plus n days (UTC). */
+function shiftDay(day, n) {
+  const date = new Date(`${day}T00:00:00.000Z`);
+  date.setUTCDate(date.getUTCDate() + n);
+  return date.toISOString().slice(0, 10);
 }

@@ -1,57 +1,78 @@
 # SiL Lausanne
 
-Suivez la consommation électrique de votre **compteur intelligent des Services
-Industriels de Lausanne (SiL)** dans Gladys : consommation soutirée du réseau,
-injection solaire (refoulement) et **coût cumulé** en CHF.
+Suivez votre **compteur intelligent des Services Industriels de Lausanne
+(SiL)** dans Gladys : consommation réseau par demi-heure, valorisée par Gladys
+avec votre contrat d'énergie, et injection solaire (refoulement).
 
-> Les données viennent du portail SiL « Ma consommation » et sont consolidées à
-> **J+1** : ce n'est pas de la mesure temps réel. L'autoconsommation solaire
-> n'est **pas** relevée par le compteur, donc seules l'énergie soutirée et
-> l'énergie injectée sont connues.
+> Les données viennent du portail SiL « Ma consommation », qui publie les
+> relevés du compteur avec un décalage d'**un jour ou plus** (parfois
+> plusieurs semaines) : ce n'est pas de la mesure temps réel.
+> L'autoconsommation solaire n'est **pas** relevée par le compteur, donc seules
+> l'énergie soutirée et l'énergie injectée sont connues.
 
 ## Prérequis
 
 - Un compte SiL Lausanne avec un compteur intelligent (section « Ma
   consommation »).
-- Gladys ≥ 5.1.0.
+- Gladys ≥ 5.2.0 (contrats d'énergie).
 
 ## Configuration
 
 1. **Compte.** Renseignez l'**email** et le **mot de passe** de votre compte
    lausanne.ch. L'intégration se connecte seule, et se reconnecte quand la
-   session du portail expire. Si votre compte regroupe plusieurs contrats SiL,
-   renseignez aussi la **référence du contrat** qui porte le compteur
-   (visible dans le sélecteur de contrat en haut du portail) ; sinon
-   laissez-la vide. Le mot de passe n'est envoyé qu'à `www.lausanne.ch`, n'est
-   jamais journalisé, et reste uniquement dans la configuration Gladys.
-2. **Tarifs.** Renseignez le prix tout compris du kWh en **heures pleines** et
-   en **heures creuses** (depuis votre facture SiL : énergie + acheminement +
-   taxes), et éventuellement le **prix de rachat** de l'injection.
-3. Renseignez votre `Identifiant du compteur` et vos `Numéros de registres
-logiques` (visibles dans la config NeoCharts de la page, ou dans la requête
-   réseau).
-4. Cliquez sur **Tester la connexion SiL** pour vérifier, puis sur **Importer
-   tout l'historique** pour remplir le passé disponible.
+   session du portail expire. Le mot de passe n'est envoyé qu'à
+   `www.lausanne.ch`, n'est jamais journalisé, et reste uniquement dans la
+   configuration Gladys.
+2. **Contrat.** Si votre compte regroupe plusieurs contrats SiL (par exemple
+   après un déménagement), renseignez la **référence du contrat** actuel
+   (visible dans le sélecteur de contrat en haut du portail) : le portail ne
+   renvoie que les relevés du contrat activé. Sinon, laissez-la vide.
+3. Renseignez votre `Identifiant du compteur` (le `deviceId` de la page du
+   portail ; il ne sert qu'à nommer l'appareil dans Gladys, ne le changez
+   plus ensuite) et vos `Numéros de registres logiques` (dans une requête
+   `diamond-smart-data` de la page, filtre `dvLogicalregisternumber`).
+4. Cliquez sur **Tester la connexion SiL** : le dernier jour disponible
+   s'affiche.
+5. Dans **Découverte**, ajoutez l'appareil **Compteur SiL Lausanne**.
+6. Cliquez sur **Importer tout l'historique** pour charger le passé
+   disponible. Un long historique se poursuit en arrière-plan après la
+   réponse du bouton.
 
-## Appareil et features créés
+## Coût : votre contrat d'énergie
+
+L'intégration ne calcule **aucun coût**. Créez votre contrat dans Gladys et
+rattachez-le à ce compteur :
+
+1. Ouvrez **Suivi de l'énergie → Contrats → Créer**.
+2. **Compteur :** sélectionnez l'appareil **Compteur SiL Lausanne**.
+3. **Modèle / paramètres :** choisissez ou décrivez votre tarif SiL, avec ses
+   heures pleines (HP) et creuses (HC) et leurs prix.
+
+Gladys valorise alors chaque demi-heure de **Consommation réseau (30 min)**
+avec le contrat, heures pleines et creuses comprises, et l'affiche dans les
+widgets d'énergie. Un relevé publié en retard par les SiL est valorisé à son
+arrivée.
+
+## Appareil et features
 
 Un appareil **Compteur SiL Lausanne** avec :
 
-| Feature                     | Catégorie                  | Rôle                 |
-| --------------------------- | -------------------------- | -------------------- |
-| Consommation réseau (index) | grid-sensor / input-index  | conso cumulée HP+HC  |
-| Injection réseau (index)    | grid-sensor / output-index | refoulement cumulé   |
-| Index heures pleines (HP)   | energy-sensor / index      | détail HP            |
-| Index heures creuses (HC)   | energy-sensor / index      | détail HC            |
-| Coût cumulé                 | currency / decimal         | argent dépensé (CHF) |
+| Feature                      | Catégorie / type                           | Rôle                            |
+| ---------------------------- | ------------------------------------------ | ------------------------------- |
+| Consommation réseau (30 min) | energy-sensor / thirty-minutes-consumption | soutirage HP + HC, valorisé     |
+| Injection réseau (index)     | grid-sensor / output-index                 | refoulement cumulé (journalier) |
 
-Pour le **tableau de bord énergie** natif de Gladys, utilisez
-**Consommation réseau (index)** comme source de consommation et **Injection
-réseau (index)** comme production. N'ajoutez **pas** en plus HP et HC comme
-sources de consommation, sinon le total serait compté deux fois.
+Le jour le plus récent publié par les SiL est souvent incomplet :
+l'intégration le republie à la synchronisation suivante jusqu'à ce qu'il soit
+complet.
 
-Pour des graphiques **par heure / jour / semaine / mois**, ajoutez un widget
-« graphique » sur la feature voulue avec la période souhaitée.
+### Mise à jour depuis une version précédente
+
+Les versions précédentes publiaient des index cumulés et leur propre coût. Ces
+features ne sont plus alimentées : dans **Découverte**, mettez à jour
+l'appareil pour obtenir la nouvelle feature **Consommation réseau (30 min)**
+(et supprimez les anciennes si vous le souhaitez), puis relancez **Importer
+tout l'historique**.
 
 ## Problèmes de connexion
 
