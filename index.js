@@ -8,7 +8,7 @@
 //   - GLADYS_HOST_API_URL         (host API URL)
 //   - GLADYS_INTEGRATION_TOKEN    (integration-scoped JWT)
 //   - GLADYS_INTEGRATION_SELECTOR (integration identifier)
-// The SDK reads them automatically: `new GladysIntegration()` is enough.
+// The SDK reads them automatically (only the request timeout is set below).
 // -----------------------------------------------------------------------------
 
 import { GladysIntegration, logger } from '@gladysassistant/integration-sdk';
@@ -16,7 +16,9 @@ import { normalizeConfig } from './src/config.js';
 import { hasCredentials } from './src/auth.js';
 import { DEVICE_BLUEPRINTS, buildDiscoveredDevices, createPoller } from './src/devices/index.js';
 
-const gladys = new GladysIntegration();
+// 60 s per host API request (SDK default 15 s): a consumption batch makes the
+// core store the slots and queue their cost recalculation.
+const gladys = new GladysIntegration({ requestTimeout: 60_000 });
 
 // Current configuration (hot-reloaded via onConfigUpdated).
 let config = normalizeConfig();

@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format is based on
 
 - "Import the full history" failing with "Too Many Requests" (Gladys rate
   limit).
+- "Import the full history" failing with a timeout: the consumption is sent
+  one week per request (retried once on a timeout), Gladys requests may take
+  60 s, the portal is read in 14-day chunks, and the error says which side
+  timed out.
 
 ## [1.0.1] - 2026-12-02
 

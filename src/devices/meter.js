@@ -42,8 +42,10 @@ const logger = createLogger({ name: DEVICE_TYPE });
 // portal keeps a limited history, 13 months covers a full year of billing.
 const DEFAULT_BACKFILL_DAYS = 400;
 
-// publishEnergyConsumption takes at most 2,000 intervals per call.
-const MAX_INTERVALS_PER_REQUEST = 2000;
+// publishEnergyConsumption takes at most 2,000 intervals per call, but the
+// core stores AND queues the cost recalculation within the request: one week
+// (336 half-hours) per call keeps each request short.
+const INTERVALS_PER_REQUEST = 336;
 // publishStates: 100 states per request, 300 states per minute per integration.
 const MAX_STATES_PER_REQUEST = 100;
 const MAX_STATES_PER_MINUTE = 300;
@@ -82,6 +84,27 @@ export function recordsToBatches(ids, records) {
     batches.push(states.slice(start, start + MAX_STATES_PER_REQUEST));
   }
   return batches;
+}
+
+/**
+ * publishEnergyConsumption with one retry on a timeout: the core upserts by
+ * instant, so re-sending a batch it may already have stored is harmless.
+ */
+async function publishConsumption(gladys, featureId, batch) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await gladys.publishEnergyConsumption(featureId, batch);
+    } catch (err) {
+      const timedOut = err?.name === 'TimeoutError' || /timeout/i.test(err?.message ?? '');
+      if (!timedOut || attempt >= 2) {
+        const label = `Gladys did not store the consumption from ${batch[0].starts_at}`;
+        throw Object.assign(new Error(`${label}: ${err.message}`, { cause: err }), {
+          status: err?.status,
+        });
+      }
+      logger.warn(`Gladys timed out storing consumption from ${batch[0].starts_at}, retrying`);
+    }
+  }
 }
 
 /** Publish state batches without exceeding the host API rate limit. */
@@ -135,7 +158,17 @@ export async function syncMeter(gladys, config, { fullBackfill = false, pause } 
     return nothing;
   }
 
-  const quarters = await silSession.fetchQuarterHours(config, requestFrom, endDay);
+  let quarters;
+  try {
+    quarters = await silSession.fetchQuarterHours(config, requestFrom, endDay);
+  } catch (err) {
+    if (err?.name === 'TimeoutError') {
+      throw new Error(`SiL portal did not answer in time (${requestFrom}..${endDay})`, {
+        cause: err,
+      });
+    }
+    throw err;
+  }
   if (quarters.size === 0) {
     logger.info(`The portal returned no data between ${requestFrom} and ${endDay}`);
     return nothing;
@@ -143,11 +176,10 @@ export async function syncMeter(gladys, config, { fullBackfill = false, pause } 
 
   // 1. Consumption, per 30-minute slot (HP + HC), priced by the Gladys contract.
   const intervals = toThirtyMinuteIntervals(quarters);
-  for (let start = 0; start < intervals.length; start += MAX_INTERVALS_PER_REQUEST) {
-    await gladys.publishEnergyConsumption(
-      ids.feature(FEATURE.CONSUMPTION),
-      intervals.slice(start, start + MAX_INTERVALS_PER_REQUEST),
-    );
+  const featureId = ids.feature(FEATURE.CONSUMPTION);
+  for (let start = 0; start < intervals.length; start += INTERVALS_PER_REQUEST) {
+    const batch = intervals.slice(start, start + INTERVALS_PER_REQUEST);
+    await publishConsumption(gladys, featureId, batch);
   }
 
   // 2. Feed-in index, complete days only.

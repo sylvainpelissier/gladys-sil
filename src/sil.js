@@ -249,11 +249,12 @@ export async function fetchDaily(config, startDate, endDate) {
   return parseDailyRows(await loadRows(config, startDate, endDate, 'day'));
 }
 
-// 30 days x 96 readings x 3 tariff codes stays far below the 50,000 row limit.
-const QUARTER_CHUNK_DAYS = 30;
+// 14 days x 96 readings x 3 tariff codes: far below the 50,000 row limit, and
+// a short request for the portal.
+const QUARTER_CHUNK_DAYS = 14;
 
 /**
- * Fetch the 15-minute readings for a date range, in chunks of 30 days.
+ * Fetch the 15-minute readings for a date range, in chunks of 14 days.
  * @param {object} config normalized config (needs cookie + register_numbers)
  * @param {string} startDate YYYY-MM-DD (inclusive, UTC day)
  * @param {string} endDate YYYY-MM-DD (inclusive, UTC day)
