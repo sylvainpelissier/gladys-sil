@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-02
+
 ### Changed
 
 - The meter now publishes its grid consumption per half-hour on an
@@ -51,5 +53,6 @@ All notable changes to this project are documented here. The format is based on
   the portal returns, instead of importing nothing when the portal history is
   shorter than the requested start; an empty portal answer is reported as such.
 
-[Unreleased]: https://github.com/sylvainpelissier/gladys-sil/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/sylvainpelissier/gladys-sil/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/sylvainpelissier/gladys-sil/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/sylvainpelissier/gladys-sil/releases/tag/v1.0.1
