@@ -1,6 +1,6 @@
 {
   "name": "gladys-sil-lausanne",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Gladys Assistant external integration for the SiL Lausanne (Services Industriels de Lausanne) smart electricity meter.",
   "type": "module",

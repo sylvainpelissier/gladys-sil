@@ -6,8 +6,8 @@
     "en": "Track your SiL Lausanne smart electricity meter: grid consumption, solar feed-in and cost.",
     "fr": "Suivez votre compteur intelligent SiL Lausanne : consommation réseau, injection solaire et coût."
   },
-  "version": "1.0.0",
-  "docker_image": "ghcr.io/sylvainpelissier/gladys-sil:1.0.0",
+  "version": "1.0.1",
+  "docker_image": "ghcr.io/sylvainpelissier/gladys-sil:1.0.1",
   "gladys_version": ">=5.1.0",
   "cover_image": "https://raw.githubusercontent.com/GladysAssistant/integration-template-js/master/cover.png",
   "categories": ["energy"],

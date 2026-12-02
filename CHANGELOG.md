@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-02
+
 ### Added
 
 - First version of the SiL Lausanne external integration.
@@ -24,3 +26,6 @@ All notable changes to this project are documented here. The format is based on
 - A from-scratch import (backfill or first poll) now starts at the first day
   the portal returns, instead of importing nothing when the portal history is
   shorter than the requested start; an empty portal answer is reported as such.
+
+[Unreleased]: https://github.com/sylvainpelissier/gladys-sil/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/sylvainpelissier/gladys-sil/releases/tag/v1.0.1
