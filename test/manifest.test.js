@@ -101,3 +101,18 @@ test('categories require Gladys >= 4.86 and the manifest asks for >= 5.1', () =>
   const [, major, minor] = match.map(Number);
   assert.ok(major > 5 || (major === 5 && minor >= 1), 'minimum must be >= 5.1.0');
 });
+
+test('declaring catalog countries requires Gladys >= 5.3.0', () => {
+  // Switzerland: the catalog of an instance located elsewhere hides the
+  // integration from its browse views (the search still finds it). Older cores
+  // reject the field as unknown, hence the minimum version.
+  assert.deepEqual(manifest.countries, ['CH']);
+  for (const code of manifest.countries) {
+    assert.match(code, /^[A-Z]{2}$/);
+  }
+  const [major, minor] = manifest.gladys_version
+    .match(/>=\s*(\d+)\.(\d+)\.\d+/)
+    .slice(1)
+    .map(Number);
+  assert.ok(major > 5 || (major === 5 && minor >= 3), `got "${manifest.gladys_version}"`);
+});

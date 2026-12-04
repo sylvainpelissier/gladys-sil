@@ -12,7 +12,7 @@ energy contract, and the solar feed-in (refoulement).
 ## Requirements
 
 - A SiL Lausanne account with a smart meter ("Ma consommation" section).
-- Gladys >= 5.2.0 (energy contracts).
+- Gladys >= 5.3.0 (energy contracts, catalog countries).
 
 ## Configuration
 

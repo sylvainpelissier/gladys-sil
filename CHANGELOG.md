@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Declared for Switzerland only (`countries: ["CH"]`): the Gladys catalog of an
+  instance located elsewhere no longer lists it in its browse views (the search
+  still finds it). Requires Gladys 5.3.0 or later.
+
 ## [0.1.0] - 2026-12-04
 
 ## [0.0.1] - 2026-12-03

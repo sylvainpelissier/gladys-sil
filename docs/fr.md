@@ -14,7 +14,7 @@ avec votre contrat d'énergie, et injection solaire (refoulement).
 
 - Un compte SiL Lausanne avec un compteur intelligent (section « Ma
   consommation »).
-- Gladys ≥ 5.2.0 (contrats d'énergie).
+- Gladys ≥ 5.3.0 (contrats d'énergie, pays du catalogue).
 
 ## Configuration
 
